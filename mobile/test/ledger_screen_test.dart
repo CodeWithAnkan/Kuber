@@ -62,7 +62,7 @@ void main() {
     },
   );
 
-  testWidgets('Home opens Backup & restore in one tap', (tester) async {
+  testWidgets('Home opens Settings with Backup & restore options', (tester) async {
     final ledger = Ledger(NativeDatabase.memory());
     addTearDown(ledger.close);
     await tester.pumpWidget(
@@ -71,14 +71,17 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.byIcon(Icons.settings_backup_restore), findsOneWidget);
-    await tester.tap(find.byTooltip('Backup & restore'));
+    expect(find.byIcon(Icons.settings), findsOneWidget);
+    await tester.tap(find.byTooltip('Settings'));
     await tester.pumpAndSettle();
+    expect(find.text('Backup & Restore'), findsOneWidget);
+    expect(find.text('Create backup'), findsOneWidget);
+    expect(find.text('Restore backup'), findsOneWidget);
     expect(find.text('Save backup'), findsOneWidget);
     expect(find.text('Choose backup'), findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();
-    expect(find.byTooltip('Backup & restore'), findsOneWidget);
+    expect(find.byTooltip('Settings'), findsOneWidget);
   });
 
   testWidgets('add, pay, log spending and update budget across tabs', (

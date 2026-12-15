@@ -55,16 +55,55 @@ class AppRelease {
   }
 }
 
-/// Result of checking for updates.
-enum UpdateCheckResult {
-  /// No update available.
-  upToDate,
-  /// Update available.
-  updateAvailable,
-  /// Update check failed (offline, network error, etc.).
-  checkFailed,
-  /// Update checks are disabled (no URL configured).
-  disabled,
+/// Why an update check could not complete. Failures are never reported as
+/// "up to date" — only a successful fetch and comparison can confirm that.
+enum UpdateFailure {
+  /// No update URL is configured.
+  notConfigured,
+
+  /// The device appears to have no network connectivity.
+  offline,
+
+  /// The request exceeded the configured timeout.
+  timeout,
+
+  /// The update host was unreachable, rate-limited or returned a server error.
+  unavailable,
+
+  /// The manifest was fetched but could not be parsed or validated.
+  invalidManifest,
+}
+
+extension UpdateFailureMessage on UpdateFailure {
+  /// User-facing explanation. Never exposes endpoints or build configuration.
+  String get userMessage => switch (this) {
+    UpdateFailure.notConfigured => 'Update service is not configured.',
+    UpdateFailure.offline => 'No internet connection. Please try again.',
+    UpdateFailure.timeout => 'Update check timed out. Please try again.',
+    UpdateFailure.unavailable =>
+      'Update service temporarily unavailable.',
+    UpdateFailure.invalidManifest => 'Unable to verify update information.',
+  };
+}
+
+/// Explicit outcome of an update check.
+///
+/// [status] is [UpdateCheckStatus.upToDate] or
+/// [UpdateCheckStatus.updateAvailable] only when the manifest was fetched and
+/// verified successfully. [status] is [UpdateCheckStatus.failed] with
+/// [failure] set for every other outcome, including "no internet".
+enum UpdateCheckStatus { upToDate, updateAvailable, failed }
+
+class UpdateCheckResult {
+  const UpdateCheckResult(this.status, {this.release, this.failure});
+
+  final UpdateCheckStatus status;
+
+  /// Set only when [status] is [UpdateCheckStatus.updateAvailable].
+  final AppRelease? release;
+
+  /// Set only when [status] is [UpdateCheckStatus.failed].
+  final UpdateFailure? failure;
 }
 
 /// State of an ongoing APK download.
@@ -87,130 +126,274 @@ class DownloadProgress {
   }
 }
 
+/// Why an APK download could not complete.
+enum ApkDownloadFailure {
+  /// The transfer was interrupted or the server refused the request.
+  interrupted,
+
+  /// The downloaded bytes did not match the expected SHA-256 and were deleted.
+  hashMismatch,
+
+  /// The device does not have enough free storage.
+  storage,
+
+  /// Any other download failure.
+  unavailable,
+}
+
+class ApkDownloadResult {
+  const ApkDownloadResult.success(this.path) : failure = null;
+  const ApkDownloadResult.failure(this.failure) : path = null;
+
+  /// Local path of the verified APK, set only on success.
+  final String? path;
+
+  /// Set only when the download did not produce a verified APK.
+  final ApkDownloadFailure? failure;
+}
+
 /// Handles in-app update checking and APK installation.
 class AppUpdateChecker {
   final UpdateConfig config;
   final http.Client? httpClient;
 
+  /// Timeout for the manifest request.
+  final Duration checkTimeout;
+
+  /// Stall timeout between chunks of the APK download.
+  static const downloadChunkTimeout = Duration(seconds: 60);
+
+  /// Directory the APK is written to. Exposed for tests; production uses the
+  /// app cache directory.
+  final Directory? downloadDirectory;
+
+  Future<UpdateCheckResult>? _inFlightCheck;
+
   AppUpdateChecker({
     this.config = const UpdateConfig(),
     http.Client? client,
+    this.checkTimeout = const Duration(seconds: 10),
+    this.downloadDirectory,
   }) : httpClient = client ?? http.Client();
 
   /// Checks for updates by fetching latest.json.
-  /// Returns null if no update is available or check fails.
-  Future<AppRelease?> checkForUpdate() async {
-    if (config.updateCheckUrl == null || config.updateCheckUrl!.isEmpty) {
-      debugPrint('Update checks disabled: no URL configured');
-      return null;
-    }
+  ///
+  /// Every call performs a fresh request with cache-busting headers; a failed
+  /// check is reported as [UpdateCheckStatus.failed], never as up-to-date.
+  /// Concurrent calls share the in-flight request.
+  Future<UpdateCheckResult> checkForUpdate() {
+    return _inFlightCheck ??= _performCheck().whenComplete(() {
+      _inFlightCheck = null;
+    });
+  }
 
+  Future<UpdateCheckResult> _performCheck() async {
+    final url = config.updateCheckUrl;
+    if (url == null || url.isEmpty) {
+      return const UpdateCheckResult(
+        UpdateCheckStatus.failed,
+        failure: UpdateFailure.notConfigured,
+      );
+    }
     try {
       final packageInfo = await PackageInfo.fromPlatform();
       final currentVersionCode = int.tryParse(packageInfo.buildNumber) ?? 0;
 
-      final response = await httpClient!.get(
-        Uri.parse(config.updateCheckUrl!),
-      ).timeout(
-        const Duration(seconds: 10),
-        onTimeout: () {
-          throw TimeoutException('Update check timed out');
-        },
-      );
+      final http.Response response;
+      try {
+        response = await httpClient!
+            .get(
+              Uri.parse(url),
+              headers: const {'Cache-Control': 'no-cache'},
+            )
+            .timeout(checkTimeout);
+      } on TimeoutException {
+        return const UpdateCheckResult(
+          UpdateCheckStatus.failed,
+          failure: UpdateFailure.timeout,
+        );
+      } on SocketException {
+        return const UpdateCheckResult(
+          UpdateCheckStatus.failed,
+          failure: UpdateFailure.offline,
+        );
+      } on http.ClientException catch (e) {
+        return UpdateCheckResult(
+          UpdateCheckStatus.failed,
+          failure: _isConnectivityError(e)
+              ? UpdateFailure.offline
+              : UpdateFailure.unavailable,
+        );
+      }
 
       if (response.statusCode != 200) {
         debugPrint('Update check failed: HTTP ${response.statusCode}');
-        return null;
+        return UpdateCheckResult(
+          UpdateCheckStatus.failed,
+          failure: response.statusCode == 429 || response.statusCode >= 500
+              ? UpdateFailure.unavailable
+              : UpdateFailure.invalidManifest,
+        );
       }
 
-      final json = jsonDecode(response.body) as Map<String, dynamic>;
-      final release = AppRelease.fromJson(json);
+      final AppRelease release;
+      try {
+        final json = jsonDecode(response.body);
+        if (json is! Map) {
+          throw const FormatException('manifest is not an object');
+        }
+        release = AppRelease.fromJson(Map<String, dynamic>.from(json));
+      } catch (_) {
+        return const UpdateCheckResult(
+          UpdateCheckStatus.failed,
+          failure: UpdateFailure.invalidManifest,
+        );
+      }
+      if (release.versionName.trim().isEmpty ||
+          release.apkUrl.trim().isEmpty ||
+          release.sha256.trim().isEmpty) {
+        return const UpdateCheckResult(
+          UpdateCheckStatus.failed,
+          failure: UpdateFailure.invalidManifest,
+        );
+      }
 
       if (release.isNewerThan(currentVersionCode)) {
-        debugPrint('Update available: ${release.versionName} (build ${release.versionCode})');
-        return release;
-      } else {
-        debugPrint('App is up to date');
-        return null;
+        debugPrint(
+          'Update available: ${release.versionName} (build ${release.versionCode})',
+        );
+        return UpdateCheckResult(
+          UpdateCheckStatus.updateAvailable,
+          release: release,
+        );
       }
-    } on TimeoutException catch (e) {
-      debugPrint('Update check timed out: $e');
-      return null;
-    } on FormatException catch (e) {
-      debugPrint('Update check failed: invalid JSON - $e');
-      return null;
-    } on Exception catch (e) {
-      debugPrint('Update check failed: $e');
-      return null;
+      debugPrint('App is up to date');
+      return const UpdateCheckResult(UpdateCheckStatus.upToDate);
+    } catch (_) {
+      // PackageInfo and other unexpected failures must not look like success.
+      return const UpdateCheckResult(
+        UpdateCheckStatus.failed,
+        failure: UpdateFailure.unavailable,
+      );
     }
   }
 
-  /// Downloads the APK to the app cache directory.
-  /// Returns the file path if successful, null otherwise.
-  Future<String?> downloadApk(
+  static bool _isConnectivityError(Object error) {
+    final message = error.toString().toLowerCase();
+    return message.contains('socketexception') ||
+        message.contains('failed host lookup') ||
+        message.contains('network is unreachable');
+  }
+
+  /// Downloads the APK to the app cache directory and verifies its SHA-256.
+  /// A failed or interrupted download never leaves a partial APK behind.
+  Future<ApkDownloadResult> downloadApk(
     String url,
     String expectedSha256, {
     void Function(DownloadProgress)? onProgress,
-    void Function()? onCancel,
   }) async {
+    File? apkFile;
+    IOSink? sink;
     try {
-      final cacheDir = await getTemporaryDirectory();
-      final apkFile = File('${cacheDir.path}/update.apk');
-
-      // Clean up any existing download
+      final dir = downloadDirectory ?? await getTemporaryDirectory();
+      apkFile = File('${dir.path}/update.apk');
       if (await apkFile.exists()) {
         await apkFile.delete();
       }
 
-      final request = http.Request('GET', Uri.parse(url));
-      final streamedResponse = await httpClient!.send(request);
+      final streamedResponse = await httpClient!
+          .send(http.Request('GET', Uri.parse(url)))
+          .timeout(const Duration(seconds: 30));
 
       if (streamedResponse.statusCode != 200) {
-        throw Exception('Download failed: HTTP ${streamedResponse.statusCode}');
+        await streamedResponse.stream.drain<void>();
+        return await _failDownload(
+          ApkDownloadFailure.unavailable,
+          apkFile,
+          onProgress,
+        );
       }
 
       final contentLength = streamedResponse.contentLength ?? -1;
-      final sink = apkFile.openWrite();
-      int downloadedBytes = 0;
+      sink = apkFile.openWrite();
+      var downloadedBytes = 0;
 
-      final stream = streamedResponse.stream.map((bytes) {
-        downloadedBytes += bytes.length;
-        onProgress?.call(DownloadProgress(
-          downloadedBytes: downloadedBytes,
-          totalBytes: contentLength,
-        ));
-        return bytes;
-      });
+      final stream = streamedResponse.stream
+          .timeout(downloadChunkTimeout)
+          .map((bytes) {
+            downloadedBytes += bytes.length;
+            onProgress?.call(
+              DownloadProgress(
+                downloadedBytes: downloadedBytes,
+                totalBytes: contentLength,
+              ),
+            );
+            return bytes;
+          });
 
       await sink.addStream(stream);
       await sink.close();
 
-      // Verify SHA-256
+      // Verify SHA-256 before the APK is offered for installation.
       final fileBytes = await apkFile.readAsBytes();
-      final digest = sha256.convert(fileBytes);
-      final actualSha256 = digest.toString();
-
+      final actualSha256 = sha256.convert(fileBytes).toString();
       if (actualSha256.toLowerCase() != expectedSha256.toLowerCase()) {
-        await apkFile.delete();
-        throw Exception('SHA-256 mismatch: expected $expectedSha256, got $actualSha256');
+        debugPrint('SHA-256 mismatch: expected $expectedSha256, got $actualSha256');
+        return await _failDownload(
+          ApkDownloadFailure.hashMismatch,
+          apkFile,
+          onProgress,
+        );
       }
 
-      onProgress?.call(DownloadProgress(
-        downloadedBytes: downloadedBytes,
-        totalBytes: contentLength,
-        isComplete: true,
-      ));
-
-      return apkFile.path;
-    } on Exception catch (e) {
+      onProgress?.call(
+        DownloadProgress(
+          downloadedBytes: downloadedBytes,
+          totalBytes: contentLength,
+          isComplete: true,
+        ),
+      );
+      return ApkDownloadResult.success(apkFile.path);
+    } catch (e) {
       debugPrint('Download failed: $e');
-      onProgress?.call(DownloadProgress(
-        downloadedBytes: 0,
-        totalBytes: 0,
-        error: e.toString(),
-      ));
-      return null;
+      try {
+        await sink?.close();
+      } catch (_) {}
+      return _failDownload(classifyDownloadError(e), apkFile, onProgress);
     }
+  }
+
+  Future<ApkDownloadResult> _failDownload(
+    ApkDownloadFailure failure,
+    File? apkFile,
+    void Function(DownloadProgress)? onProgress,
+  ) async {
+    try {
+      if (apkFile != null && await apkFile.exists()) {
+        await apkFile.delete();
+      }
+    } catch (_) {}
+    onProgress?.call(
+      DownloadProgress(downloadedBytes: 0, totalBytes: 0, error: failure.name),
+    );
+    return ApkDownloadResult.failure(failure);
+  }
+
+  /// Maps a download error to a user-facing failure kind. Exposed for tests.
+  @visibleForTesting
+  static ApkDownloadFailure classifyDownloadError(Object error) {
+    if (error is TimeoutException ||
+        error is SocketException ||
+        error is http.ClientException ||
+        error is HttpException) {
+      return ApkDownloadFailure.interrupted;
+    }
+    if (error is FileSystemException) {
+      return error.osError?.errorCode == 28
+          ? ApkDownloadFailure.storage
+          : ApkDownloadFailure.unavailable;
+    }
+    return ApkDownloadFailure.unavailable;
   }
 
   /// Cancels any ongoing download.

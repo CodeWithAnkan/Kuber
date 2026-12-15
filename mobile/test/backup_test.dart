@@ -7,9 +7,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:kuberai_mobile/backup.dart';
-import 'package:kuberai_mobile/backup_screen.dart';
 import 'package:kuberai_mobile/ledger.dart';
 import 'package:kuberai_mobile/receipt_store.dart';
+import 'package:kuberai_mobile/settings.dart';
 
 void main() {
   late Directory dir;
@@ -268,10 +268,10 @@ void main() {
       var restored = false;
       await tester.pumpWidget(
         MaterialApp(
-          home: BackupScreen(
+          home: SettingsScreen(
             ledger: db,
             receipts: store,
-            restored: () => restored = true,
+            onRestore: () => restored = true,
           ),
         ),
       );

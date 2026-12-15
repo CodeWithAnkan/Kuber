@@ -3,9 +3,13 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:drift/native.dart';
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 
 import 'ledger.dart';
+import 'receipt_import.dart';
 import 'receipt_store.dart';
+import 'reminders.dart';
 
 const backupLimit = 100 * 1024 * 1024;
 const _tables = [
@@ -297,4 +301,78 @@ Future<void> createBackup(
   await output.writeAsBytes(encoded, flush: true);
   // Validate our export too, before offering the destination picker.
   await checkBackup(output);
+}
+
+enum BackupOutcome { saved, restored, cancelled, failed }
+
+class BackupReport {
+  const BackupReport(this.outcome, {this.error, this.committed = false});
+  final BackupOutcome outcome;
+  final Object? error;
+  // True when the ledger transaction committed but a later step failed, so
+  // callers must not claim the old data is still active.
+  final bool committed;
+}
+
+// Single implementation of the pick/validate/commit flow shared by every UI
+// entry point. UI concerns (confirmation dialog, progress text, snackbars)
+// stay with the caller through [confirmRestore] and [onProgress].
+Future<BackupReport> runBackupOperation({
+  required Ledger ledger,
+  required bool restore,
+  ReceiptStore? receipts,
+  Future<bool?> Function(CheckedBackup checked)? confirmRestore,
+  void Function(String stage)? onProgress,
+}) async {
+  Directory? work;
+  String? imported;
+  var committed = false;
+  try {
+    final store = receipts ?? await receiptStore();
+    if (restore) {
+      onProgress?.call('Choose a backup');
+      imported = await documents.invokeMethod<String>('pickBackup');
+      if (imported == null) return const BackupReport(BackupOutcome.cancelled);
+      onProgress?.call('Checking backup');
+      final checked = await checkBackup(File(imported));
+      if (await confirmRestore?.call(checked) != true) {
+        return const BackupReport(BackupOutcome.cancelled);
+      }
+      onProgress?.call('Restoring ledger');
+      await checked.restore(ledger, store);
+      committed = true;
+      // The ledger is committed. Reminder failure must not report that the
+      // restore failed or suggest the old data is still active.
+      try {
+        await reminderChannel.invokeMethod<void>('reset');
+        await syncReminders(await ledger.overview(DateTime.now()));
+      } on PlatformException {
+        /* Reconciled on resume. */
+      } on MissingPluginException {
+        /* Desktop tests. */
+      }
+      return const BackupReport(BackupOutcome.restored);
+    }
+    onProgress?.call('Preparing backup');
+    work = await (await getTemporaryDirectory()).createTemp('kuber-backup-');
+    final file = File('${work.path}/ledger.kuber');
+    await createBackup(ledger, store, file);
+    onProgress?.call('Choose where to save');
+    final saved = await documents.invokeMethod<String>('saveBackup', file.path);
+    return BackupReport(
+      saved == null ? BackupOutcome.cancelled : BackupOutcome.saved,
+    );
+  } catch (e) {
+    return BackupReport(BackupOutcome.failed, error: e, committed: committed);
+  } finally {
+    // Only remove the files created for this operation.
+    try {
+      if (work != null && await work.exists()) await work.delete(recursive: true);
+    } catch (_) {}
+    if (imported != null) {
+      try {
+        await documents.invokeMethod<void>('clearBackup');
+      } catch (_) {}
+    }
+  }
 }

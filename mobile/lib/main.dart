@@ -25,7 +25,6 @@ import 'ledger.dart';
 import 'ledger_search.dart';
 import 'local_database.dart';
 import 'spending.dart';
-import 'backup_screen.dart';
 
 @pragma('vm:entry-point')
 Future<void> reminderJob() async {
@@ -102,8 +101,11 @@ class _LedgerScreenState extends ConsumerState<LedgerScreen> {
     }
 
     final checker = AppUpdateChecker(config: config);
-    checker.checkForUpdate().then((release) {
-      if (release != null && mounted) {
+    checker.checkForUpdate().then((result) {
+      final release = result.release;
+      if (result.status == UpdateCheckStatus.updateAvailable &&
+          release != null &&
+          mounted) {
         // Show a subtle notification that an update is available
         // Don't interrupt the user immediately
         ScaffoldMessenger.of(context).showSnackBar(
@@ -114,7 +116,13 @@ class _LedgerScreenState extends ConsumerState<LedgerScreen> {
               onPressed: () {
                 Navigator.push(
                   context,
-                  MaterialPageRoute(builder: (_) => const SettingsScreen()),
+                  MaterialPageRoute(builder: (_) => SettingsScreen(
+                    ledger: widget.ledger,
+                    onRestore: () {
+                      _lastDashboardTotals = null;
+                      ref.invalidate(overviewProvider);
+                    },
+                  )),
                 );
               },
             ),
@@ -584,22 +592,6 @@ class _LedgerScreenState extends ConsumerState<LedgerScreen> {
     );
   });
 
-  void backups() => perform(() async {
-    await Navigator.push<void>(
-      context,
-      MaterialPageRoute<void>(
-        allowSnapshotting: false,
-        builder: (_) => BackupScreen(
-          ledger: widget.ledger,
-          restored: () {
-            _lastDashboardTotals = null;
-            ref.invalidate(overviewProvider);
-          },
-        ),
-      ),
-    );
-  });
-
   void reminders(LedgerMonth data) {
     final bills = data.bills.where((b) => b.paidOn == null).toList();
     showModalBottomSheet<void>(
@@ -643,7 +635,13 @@ class _LedgerScreenState extends ConsumerState<LedgerScreen> {
       context,
       MaterialPageRoute<void>(
         allowSnapshotting: false,
-        builder: (_) => const SettingsScreen(),
+        builder: (_) => SettingsScreen(
+          ledger: widget.ledger,
+          onRestore: () {
+            _lastDashboardTotals = null;
+            ref.invalidate(overviewProvider);
+          },
+        ),
       ),
     );
   });
@@ -737,12 +735,6 @@ class _LedgerScreenState extends ConsumerState<LedgerScreen> {
             tooltip: 'Settings',
             onPressed: busy ? null : settings,
             icon: const Icon(Icons.settings, color: silver),
-          ),
-        if (page == 0)
-          IconButton(
-            tooltip: 'Backup & restore',
-            onPressed: busy ? null : backups,
-            icon: const Icon(Icons.settings_backup_restore, color: silver),
           ),
         if (page == 0)
           IconButton(

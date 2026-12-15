@@ -1,7 +1,7 @@
 name: kuberai_mobile
 description: Offline bills and expense ledger for Kuber.
 publish_to: none
-version: 0.2.0+3
+version: 0.2.1+4
 environment:
   sdk: '>=3.13.0 <4.0.0'
 dependencies:
