@@ -129,6 +129,8 @@ class Glass extends StatelessWidget {
       child: Material(
         color: Colors.transparent,
         child: InkWell(
+          splashFactory: NoSplash.splashFactory,
+          highlightColor: Colors.transparent,
           onTap: onTap,
           borderRadius: r,
           child: Padding(padding: EdgeInsets.all(padding), child: child),

@@ -395,6 +395,8 @@ class _BillEditorState extends State<BillEditor> with WidgetsBindingObserver {
                           children: [
                             for (final tag in categories.take(5))
                               InkWell(
+                                splashFactory: NoSplash.splashFactory,
+                                highlightColor: Colors.transparent,
                                 onTap: () {
                                   final others = value.text
                                       .split(',')

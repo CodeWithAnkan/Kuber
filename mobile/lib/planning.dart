@@ -852,6 +852,8 @@ class _BudgetsState extends State<Budgets> {
                       ),
                       clipBehavior: Clip.antiAlias,
                       child: InkWell(
+                        splashFactory: NoSplash.splashFactory,
+                        highlightColor: Colors.transparent,
                         onTap: () => widget.limit(null),
                         child: const Column(
                           mainAxisAlignment: MainAxisAlignment.center,

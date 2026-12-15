@@ -448,6 +448,8 @@ class AnalyticsState extends State<Analytics> {
                         button: true,
                         expanded: _expandedCategory == groups[i].key,
                         child: InkWell(
+                          splashFactory: NoSplash.splashFactory,
+                          highlightColor: Colors.transparent,
                           onTap: () {
                             HapticFeedback.selectionClick();
                             setState(() {

@@ -183,6 +183,8 @@ class _DashboardState extends State<Dashboard>
                   children: [
                     Expanded(
                       child: InkWell(
+                        splashFactory: NoSplash.splashFactory,
+                        highlightColor: Colors.transparent,
                         onTap: widget.history,
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -202,6 +204,8 @@ class _DashboardState extends State<Dashboard>
                     const SizedBox(width: 12),
                     Expanded(
                       child: InkWell(
+                        splashFactory: NoSplash.splashFactory,
+                        highlightColor: Colors.transparent,
                         onTap: () => _select('Bills'),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.end,
