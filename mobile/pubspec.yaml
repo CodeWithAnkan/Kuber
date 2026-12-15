@@ -1,0 +1,33 @@
+name: kuberai_mobile
+description: Offline bills and expense ledger for Kuber.
+publish_to: none
+version: 0.2.0+3
+environment:
+  sdk: '>=3.13.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_riverpod: ^3.0.0
+  crypto: ^3.0.6
+  drift: ^2.28.0
+  material_ui: any
+  path_provider: ^2.1.5
+  flutter_animate: ^4.5.2
+  liquid_glass_renderer: 1.0.0-dev.3
+  image_picker: ^1.1.2
+  google_mlkit_text_recognition: ^0.15.0
+  http: ^1.2.0
+  package_info_plus: ^8.0.0
+dev_dependencies:
+  test: ^1.25.0
+  flutter_test:
+    sdk: flutter
+flutter:
+  uses-material-design: true
+  fonts:
+    - family: Geist
+      fonts:
+        - asset: assets/fonts/geist/Geist-Variable.ttf
+  assets:
+    - assets/splash-mark.png
+    - assets/fonts/geist/OFL.txt

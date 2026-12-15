@@ -1,0 +1,57 @@
+
+# Flutter and Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+build/
+coverage/
+
+# Android
+.gradle/
+local.properties
+key.properties
+*.jks
+*.keystore
+*.apk
+*.aab
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# Secrets and credentials
+.env
+.env.*
+*.pem
+*.p12
+*.pfx
+*service-account*.json
+
+# Local databases
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Logs and temporary files
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+
+# Node.js dependencies
+node_modules/
+
+# Codex session files
+codex-session-*
+
+# UI design references and previews
+mobile/stitch_liquid_glass_expense_tracker/
+mobile/ui-previews/
+
+*.md
