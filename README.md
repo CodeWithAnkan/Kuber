@@ -1,6 +1,6 @@
 <div align="center">
 
-# K U B E R
+<img src="assets/kuber-wordmark.png" alt="Kuber" width="520">
 
 ### Your money. Your device. Your control.
 
